@@ -35,6 +35,21 @@ reports/                              static HTML exports to share (not committe
 
 ## The procedure
 
+**Before step 1: the inputs come from the run.** The notebooks show only periods that are
+fully scored (both priority passes, all six subregions) and assembled. On Goethe, from the
+repository root, once a year (or period) is scored:
+
+```bash
+A=$(sbatch --parsable cluster/assemble.sbatch $RUN $YEAR)       # detect/ -> panel/, then check_panel.py
+C=$(sbatch --parsable cluster/amw_compare.sbatch $RUN $YEAR)    # -> amw_comparison/
+sbatch --dependency=afterok:$A:$C cluster/summaries.sbatch $RUN # step 1 below, plus summaries/
+```
+
+`amw_compare.sbatch` and `build_tables.py` read AMW's published files from
+`amw_comparison/data/amw/` in the repository (not in git, not in the run folder).
+`amw_history.py` reads what `cluster/amw_history.sbatch $RUN` writes; rerun it only when
+AMW's files change. Details: `panel_pipeline/README.md` B8.
+
 ### 1. Build the analysis tables
 
 Notebooks 1 to 4 do not read the 145 million chips of a period each time they open. A
@@ -55,8 +70,8 @@ After that only new or reassembled periods are read.
 `--rebuild` starts over.
 
 **Where.** On Goethe, `cluster/summaries.sbatch <run>` runs the builder before storing the
-other notebooks' summaries. **While Goethe is down (23 Nov to 20 Dec 2026)**, run it on the
-Mac against the copy of the run:
+other notebooks' summaries. **On the Mac** (for example when Goethe is down), run it
+against the copy of the run:
 
 ```bash
 cd ~/RA_Raji/AMW-mining-detector
@@ -69,7 +84,7 @@ uv run python notebooks/build_tables.py --run cluster_output/aca_full_2026-11-01
 `<run>/analysis/` is all notebooks 1 to 4 need, so copying it is enough:
 
 ```bash
-rsync -av goethe:/work/goldmine/grambauer/runs/<run>/analysis/ cluster_output/<run>/analysis/
+rsync -av grambauer@goethe.hhlr-gu.de:/work/goldmine/grambauer/runs/<run>/analysis/ cluster_output/<run>/analysis/
 ```
 
 ### 3. Open
