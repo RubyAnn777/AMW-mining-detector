@@ -5,7 +5,8 @@
     a.periods("quarterly")                         # ['2025Q1', ..., '2026Q3']
     hits = a.table("quarterly", "hits")            # one row per followed chip and period
     tiles = a.table("quarterly", "tiles")          # one row per tile and period
-    m = detection_matrix(hits, "det_loose")        # chip x period: 1 detected, 0 missed, NaN not scored
+    m = detection_matrix(hits, "det_loose")        # chip x period: 1 detected, 0 missed (or priority 2,
+                                                   # assumed no mine), NaN not scored (failed tile)
 
 Everything the four analysis notebooks compute is here, in plain functions, so the
 notebooks only choose and draw, and every number can be checked from a Python prompt.
@@ -131,34 +132,44 @@ def to_cells(period_tiles: pd.DataFrame, tiles: pd.DataFrame, deg: float | None 
 
     Means are weighted by the chips scored in each tile, so a cell's mean is the mean over
     its chips; counts are summed. `by`: further columns to keep apart (e.g. period).
+    Detections per 1,000 chips count the priority-2 chips not scored yet as chips without
+    a detection (our assumption: no mine there), so the rate is over the whole area.
     """
     t = period_tiles.merge(tiles[["tile", "lon", "lat", "cell_lon", "cell_lat", "subregion", "country"]], on="tile")
     if deg is not None:
         t["cell_lon"] = np.floor(t["lon"] / deg) * deg + deg / 2
         t["cell_lat"] = np.floor(t["lat"] / deg) * deg + deg / 2
     keys = ["cell_lon", "cell_lat", *(by or [])]
+    if "priority2" not in t:                      # tables built before Dec 2026
+        t["priority2"] = 0
     w = t["scored"].astype(float)
     means = ["n_clear_mean", "share_n_clear_0", "share_n_clear_under_1", "empty_share_mean",
              "share_empty_over_half", "cs_mean_mean", "thin_share_mean", "confidence_mean", "vote_sd_mean"]
     for m in means:
         t[f"_{m}"] = t[m].astype(float) * w
     g = t.groupby(keys, observed=True)
-    out = g.agg(chips=("chips", "sum"), scored=("scored", "sum"), raw=("raw", "sum"), loose=("loose", "sum"),
+    out = g.agg(chips=("chips", "sum"), scored=("scored", "sum"), priority2=("priority2", "sum"), raw=("raw", "sum"), loose=("loose", "sum"),
                 stringent=("stringent", "sum"), andes=("andes", "sum"), near_raw=("near_raw", "sum"),
                 confidence_max=("confidence_max", "max"), tiles=("tile", "size")).reset_index()
     sums = g[[f"_{m}" for m in means]].sum().reset_index(drop=True)
     for m in means:
         out[m] = sums[f"_{m}"].to_numpy() / out["scored"].replace(0, np.nan).to_numpy()
     for r in ("raw", "loose", "stringent", "andes", "near_raw"):
-        out[f"{r}_per_1000"] = 1000 * out[r] / out["scored"].replace(0, np.nan)
+        out[f"{r}_per_1000"] = 1000 * out[r] / (out["scored"] + out["priority2"]).replace(0, np.nan)
     return out
 
 
 # ------------------------------------------------------------------ detections through time
 
 def detection_matrix(hits: pd.DataFrame, rule: str, periods: list[str] | None = None) -> pd.DataFrame:
-    """chip x period: 1.0 detected, 0.0 scored and not detected, NaN not scored."""
-    v = hits[rule].astype(float).where(hits["scored"])
+    """chip x period: 1.0 detected, 0.0 not detected, NaN not scored.
+
+    0.0 is a scored chip without a detection, or a priority-2 chip not scored yet: our
+    assumption is that there is no mine there. NaN is left only for failed tiles."""
+    counted = hits["scored"]
+    if "priority" in hits:
+        counted = counted | (hits["priority"] == 2)
+    v = hits[rule].astype(float).where(counted)
     m = pd.DataFrame({"chip_id": hits["chip_id"], "period": hits["period"].astype(str), "v": v}) \
         .pivot(index="chip_id", columns="period", values="v")
     cols = sort_periods(periods if periods is not None else m.columns)

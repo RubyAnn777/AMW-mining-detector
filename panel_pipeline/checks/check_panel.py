@@ -13,11 +13,13 @@ last line saying whether everything passed. From a notebook:
 
 The checks:
   rows          every planned chip once, sorted by chip_id; both layers have the same rows
-  scored        every chip has a score, or belongs to a tile listed as failed
+  scored        every chip has a score, or belongs to a tile listed as failed, or to a
+                priority-2 tile (two-stage scoring)
   votes         confidence is the mean of the six votes (AMW's ensemble score)
   ranges        scores and shares between 0 and 1, n_clear <= n_obs, no infinite values
   flags         det_raw is confidence > 0.4; stringent within loose within raw;
-                flags missing exactly where there is no score
+                flags missing exactly where there is no score, except unscored
+                priority-2 chips, whose flags are all False (assumed: no mine)
   distances     a distance exactly for the chips in each catalogue (confidence >= t_main);
                 the geodesic one within 10% of AMW's
   border        the two scores of every border chip were identical
@@ -75,6 +77,8 @@ def check_period(base: Path, tag: str, n_planned: int) -> list[dict]:
     have = pq.read_schema(s_path).names
     quality = [c for c in ("n_obs", "n_clear", "empty_share", "thin_share") if c in have]
     s_cols = ["chip_id", "scored", "confidence", *VOTES, *quality]
+    if "priority" in have:                          # layers assembled since Dec 2026
+        s_cols.append("priority")
     p_cols = ["chip_id", "kth_km_loose", "kth_km_geo_loose", "kth_km_stringent",
               "kth_km_geo_stringent"]
     flags = ["det_raw", "det_loose", "det_stringent"]
@@ -83,7 +87,8 @@ def check_period(base: Path, tag: str, n_planned: int) -> list[dict]:
     n = 0
     last_id = -1
     bad = {k: 0 for k in ("order", "align", "unscored", "votes", "ranges", "inf", "raw",
-                          "nested", "missing")}
+                          "nested", "missing", "assumed")}
+    n_assumed = 0
     extra = {"loose": 0, "stringent": 0}            # a distance outside the catalogue
     absent = {"loose": 0, "stringent": 0}           # a catalogue chip without a distance
     worst_votes, geo_ratio = 0.0, []
@@ -95,7 +100,10 @@ def check_period(base: Path, tag: str, n_planned: int) -> list[dict]:
         last_id = ids[-1]
         bad["align"] += int((ids != p["chip_id"]).sum())
         scored = s["scored"]
-        bad["unscored"] += int(np.isin(ids[~scored] // 1000, failed, invert=True).sum())
+        # priority-2 chips without a score: no data, taken as "no mine" (assemble_period.py)
+        assumed = ~scored & (s["priority"] == 2) if "priority" in s else np.zeros(len(ids), bool)
+        n_assumed += int(assumed.sum())
+        bad["unscored"] += int((np.isin(ids // 1000, failed, invert=True) & ~scored & ~assumed).sum())
 
         conf = s["confidence"]
         votes = np.column_stack([s[v] for v in VOTES]).astype(np.float64)
@@ -116,7 +124,8 @@ def check_period(base: Path, tag: str, n_planned: int) -> list[dict]:
         (raw, raw_na), (loose, loose_na), (strict, strict_na) = f
         bad["raw"] += int((raw != (scored & (conf > th["raw"]))).sum())
         bad["nested"] += int((strict & ~loose).sum() + (loose & ~raw).sum())
-        bad["missing"] += int(sum((na != ~scored).sum() for na in (raw_na, loose_na, strict_na)))
+        bad["missing"] += int(sum((na != (~scored & ~assumed)).sum() for na in (raw_na, loose_na, strict_na)))
+        bad["assumed"] += int(sum((v & assumed).sum() for v in (raw, loose, strict)))
         for name in ("loose", "stringent"):
             has = np.isfinite(p[f"kth_km_{name}"])
             in_cat = scored & (conf >= th[name]["t_main"])
@@ -142,13 +151,15 @@ def check_period(base: Path, tag: str, n_planned: int) -> list[dict]:
             f"{n:,} rows for {n_planned:,} planned chips; {bad['order']} out of order, "
             f"{bad['align']} misaligned"),
         row("scored", not bad["unscored"],
-            f"{int(s_rec['scored']):,} scored; {bad['unscored']} unscored outside failed tiles"),
+            f"{int(s_rec['scored']):,} scored, {n_assumed:,} priority 2 not scored; "
+            f"{bad['unscored']} unscored outside failed and priority-2 tiles"),
         row("votes", not bad["votes"], f"largest gap {worst_votes:.1e}"),
         row("ranges", not bad["ranges"] and not bad["inf"],
             f"{bad['ranges']} out of range, {bad['inf']} infinite"),
-        row("flags", not (bad["raw"] or bad["nested"] or bad["missing"]),
+        row("flags", not (bad["raw"] or bad["nested"] or bad["missing"] or bad["assumed"]),
             f"{bad['raw']} raw flags wrong, {bad['nested']} not nested, "
-            f"{bad['missing']} missing where they shouldn't be"),
+            f"{bad['missing']} missing where they shouldn't be, "
+            f"{bad['assumed']} set on unscored priority-2 chips"),
         row("distances", not wrong and (ratio.size == 0 or ((ratio > 0.9) & (ratio < 1.1)).all()),
             f"{wrong} wrong; geodesic / AMW's "
             + (f"{ratio.min():.3f} to {ratio.max():.3f}" if ratio.size else "(no catalogue)")),
