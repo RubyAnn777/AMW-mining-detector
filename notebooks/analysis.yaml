@@ -5,10 +5,17 @@
 # history a chip's persistence is judged against. A chip is a known mine if it was detected
 # (AMW's loose rule: 0.43, and 0.75 when isolated) in one of these years.
 #
-# The move from AMW's history to our own scoring: when all four quarters of a year are
-# scored and assembled in our panel, move that year from amw_years to our_years. A chip then
-# counts for that year if any of our quarters of the year detected it. Each year comes from
-# exactly one source; the notebooks print which.
+# The reference stays AMW's YEARLY files (one composite per year) until we score yearly
+# composites ourselves. Do NOT move a year to our_years because its four quarters are in the
+# panel: "any of four quarterly composites detected it" is a different measurement from one
+# yearly composite, so switching would change what "known mine" means partway through the
+# series. our_years (today: "any quarter of the year detected it", build_tables.build_known)
+# is for later, for all years under one rule. Each year comes from exactly one source; the
+# notebooks print which.
+#
+# Keep amw_years to years BEFORE the panel's periods (the panel starts in 2025). Distances are
+# computed once, not per period, so a 2025 reference would measure 2025 detections against
+# themselves (a chip AMW detected in 2025 would have distance 0 in our 2025 quarters).
 known_mines:
   amw_years: [2018, 2019, 2020, 2021, 2022, 2023, 2024]   # from AMW's yearly raw files
-  our_years: []                                          # from our quarterly panel
+  our_years: []                                          # leave empty for now (see above)

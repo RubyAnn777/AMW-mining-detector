@@ -119,9 +119,9 @@ from the internet when the file is opened; the data are inside the file.
 Run step 1 again (only the new period is read), then export. Every list of periods,
 slider and comparison in the notebooks follows the periods present, so nothing in the
 notebooks needs changing; a quarter whose three months exist is automatically compared
-with them. When all four quarters of a year are assembled, move the year from `amw_years`
-to `our_years` in `analysis.yaml` to measure distances from our own detections instead of
-AMW's for that year.
+with them. `analysis.yaml` needs no change: the known mines stay AMW's yearly files for the
+years before the panel, until we score yearly composites ourselves (the reasons are in the
+file).
 
 ## Trying them without a run
 
