@@ -48,14 +48,15 @@ with `http://localhost:`.
 
 ### 3. Forward the port
 
-There will be a detailed guide pasted in the terminal after you wrote the last command. 
-Step 3 and 4 cover exactly that. 
+The output of the last command repeats steps 3 and 4 with your own machine, port and
+address filled in.
 
 1. Click the **Ports** tab next to **Terminal** at the bottom of VS Code.
 2. If a row from last time is still there, right-click it and choose **Stop Forwarding
    Port**. It points to a machine that is gone, and it would hold the port.
 3. Click **Forward a Port** and type the machine and port from the instructions, for
-   example `node17-001:20123`. Press Enter.
+   example `node17-001:20123`. Press Enter. If the **Forwarded Address** column then shows
+   another number than the one you typed, use that number in the address of step 4.
 
 ### 4. Open the notebooks
 
@@ -102,8 +103,11 @@ menu (`...`) to save it as an image. You can't change the data from these pages.
 
 ## Another run
 
-The notebooks open the newest run. To open another one, list the runs and add its folder
-to the `sbatch` line:
+Without a folder, the notebooks open the run folder that changed most recently. That says
+nothing about whether its newest periods are in the notebooks yet: a period shows only once it
+is fully scored, assembled and summarised (Ruby's steps, `notebooks/README.md`). To be sure
+which run you see, or to open another one, list the runs and add its folder to the `sbatch`
+line:
 
 ```bash
 ls /work/goldmine/grambauer/runs/
