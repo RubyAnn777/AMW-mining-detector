@@ -54,7 +54,7 @@ import panel_views as pv  # noqa: E402
 from periods import Period  # noqa: E402
 from analysis_tables import DIST_EDGES, EMPTY_EDGES, NCLEAR_EDGES, SCORE_EDGES  # noqa: E402
 
-VERSION = 1                     # bump when a table's content changes: every period is rebuilt
+VERSION = 2                     # bump when a table's content changes: every period is rebuilt
 CHUNK = 1_000_000               # rows read at a time
 VOTES = [f"vote_{i}" for i in range(1, 7)]
 CLOUD = ["n_obs", "n_clear", "n_clear_median", "empty_share", "thin_share", "clear_day_mean",
@@ -347,13 +347,16 @@ def summarise_period(run: Path, frequency: str, tag: str, tiles: pd.DataFrame, s
     """tiles, bins, hist and sample of one period. Returns the chips scoring >= FOLLOW_FROM."""
     panel = run / "panel"
     scores_cols = ["chip_id", "scored", "confidence", *VOTES, *CLOUD]
+    has_priority = "priority" in pq.read_schema(pv.layer_path(panel, frequency, "scores", tag)).names
+    if has_priority:                # panels assembled since Dec 2026 (two-stage scoring)
+        scores_cols.append("priority")
     post_cols = ["chip_id", *RULES]
     tile_ids = tiles["tile"].to_numpy()
     sub_of_tile = tiles["subregion"].to_numpy()
     n_t = len(tile_ids)
 
     # per-tile sums
-    T = {k: np.zeros(n_t) for k in ["chips", "scored", "n_clear_sum", "n_clear0", "n_clear_lt1", "empty_sum",
+    T = {k: np.zeros(n_t) for k in ["chips", "scored", "priority2", "n_clear_sum", "n_clear0", "n_clear_lt1", "empty_sum",
                                    "empty_n", "empty_half", "cs_sum", "cs_n", "thin_sum", "thin_n",
                                    "raw", "andes", "loose", "stringent", "near_raw", "vote_sd_sum", "conf_sum"]}
     T["conf_max"] = np.full(n_t, -1.0)
@@ -379,6 +382,8 @@ def summarise_period(run: Path, frequency: str, tag: str, tiles: pd.DataFrame, s
             raise ValueError(f"{frequency} {tag}: chips of tiles that are not in plan/tiles.csv")
         sub = sub_of_tile[ti].astype(np.int64)
         scored = c["scored"] & np.isfinite(c["confidence"])
+        # priority-2 chips not scored yet: no data, but taken as "no mine" in detection rates
+        priority2 = ~scored & (c["priority"] == 2) if has_priority else np.zeros(n, dtype=bool)
         conf = np.where(scored, c["confidence"], np.nan)
         votes = np.column_stack([c[v] for v in VOTES])
         vote_sd = np.where(scored, votes.std(axis=1), np.nan)
@@ -399,6 +404,7 @@ def summarise_period(run: Path, frequency: str, tag: str, tiles: pd.DataFrame, s
 
         T["chips"][idx] += np.diff(np.r_[starts, n])
         T["scored"][idx] += seg(scored)
+        T["priority2"][idx] += seg(priority2)
         T["n_clear_sum"][idx] += seg(nclear)
         T["n_clear0"][idx] += seg(nclear == 0)
         T["n_clear_lt1"][idx] += seg(nclear < 1)
@@ -453,7 +459,8 @@ def summarise_period(run: Path, frequency: str, tag: str, tiles: pd.DataFrame, s
                                               "in_region": c["in_region"][pick], "in_andes": c["in_andes"][pick]}))
 
     # --- write
-    t = pd.DataFrame({"tile": tile_ids, "chips": T["chips"].astype(np.int32), "scored": T["scored"].astype(np.int32)})
+    t = pd.DataFrame({"tile": tile_ids, "chips": T["chips"].astype(np.int32), "scored": T["scored"].astype(np.int32),
+                      "priority2": T["priority2"].astype(np.int32)})
     sc = np.maximum(T["scored"], 1)
     t["n_clear_mean"] = np.where(T["scored"] > 0, T["n_clear_sum"] / sc, np.nan).astype(np.float32)
     t["share_n_clear_0"] = np.where(T["scored"] > 0, T["n_clear0"] / sc, np.nan).astype(np.float32)
@@ -496,8 +503,11 @@ def summarise_period(run: Path, frequency: str, tag: str, tiles: pd.DataFrame, s
 def extract_hits(run: Path, frequency: str, tag: str, followed: pd.DataFrame, dest: Path) -> None:
     """The full row of every followed chip in this period (both layers, plus the vote spread)."""
     panel = run / "panel"
+    extra = ["priority"] if "priority" in pq.read_schema(pv.layer_path(panel, frequency, "scores", tag)).names else []
     rows = pv.rows_of_chips(panel, frequency, tag, followed["chip_id"].to_numpy(),
-                            columns={"scores": ["scored", "confidence", *VOTES, *CLOUD], "postprocess": RULES})
+                            columns={"scores": ["scored", *extra, "confidence", *VOTES, *CLOUD], "postprocess": RULES})
+    if not extra:                   # panels assembled before Dec 2026: every tile was scored
+        rows["priority"] = np.int8(1)
     rows = rows.drop(columns="period")
     rows["scored"] = rows["scored"].fillna(False).astype(bool) & rows["confidence"].notna()
     rows["vote_sd"] = rows[VOTES].astype(np.float64).std(axis=1, ddof=0).where(rows["scored"]).astype(np.float32)

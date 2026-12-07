@@ -715,9 +715,19 @@ When Earth Engine is the limit, a run can be scored in two passes instead of one
   AMW's raw detection files), plus rings of neighbouring tiles;
 - **priority 2**: all other tiles, later.
 
-Both passes write into the same task folders as the normal job. A task's `_status.json`
-says `complete` only when every tile is saved, so a period is assembled only after both
-passes, and then holds exactly what a single pass would. The normal job
+Both passes write into the same task folders as the normal job. In a run with a list, a
+period is assembled as soon as every priority-1 tile is saved (Dec 2026); priority-2 tiles
+not scored yet don't hold it back, but a failed tile still does. Every chip still gets a row,
+with a `priority` column (1 or 2). A priority-2 chip without a score has `scored = False`,
+empty scores and cloud values, and its `det_*` flags False: the working assumption is no
+mine there, so detection rates can be computed over the whole basin. Priority-2 tiles
+already scored are used like any other. Once priority 2 is done, move the panel's periods
+aside and assemble again: the panel is never overwritten. `check_panel.py` checks the new
+rules, and in the analysis tables (`build_tables.py`) detections per 1,000 chips count
+those chips as not detected, while cloud and confidence means use scored chips only.
+Ring chips within 3 km of priority 2 can look isolated and lose `det_loose` /
+`det_stringent`, because their neighbours there have no score yet; chips in AMW's own
+tiles are at least one tile (5.5 km) from priority 2 and are not affected. The normal job
 (`detect_tasks.sbatch`, `status.py` without `--priority`) is unchanged and can be used at
 any time; it scores whatever is missing, of either priority. Checked on 2025-2026 with
 `notebooks/amw_history.py`: AMW's tiles + 3 rings held about 98% of our detections.

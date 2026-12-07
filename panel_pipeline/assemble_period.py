@@ -7,6 +7,14 @@ Run after detect.py has finished every subregion of a period:
     ... --allow-failed                accept tiles that failed every try (their chips get
                                       empty scores, scored = False)
 
+Two-stage scoring (panel_pipeline/priority.py): if the run has a priority list, a period is
+ready once every priority-1 tile is saved; priority-2 tiles not scored yet do not hold it
+back. Every chip still gets a row. Its `priority` column says which list it is on, and a
+priority-2 chip without a score has scored = False, empty scores, and the detection flags
+(det_*) False: our working assumption is that there is no mine there. Priority-2 tiles
+that are already scored are used like any other. Once priority 2 is done, the panel is
+assembled again from scratch (move the old periods aside first).
+
 Writes two layers of the panel per period. Both hold every chip of the chosen subregions'
 tiles, once, sorted by chip_id, so their rows line up one to one:
     <run>/<panel>/<frequency>/scores/period=<tag>/data.parquet        detect's values
@@ -52,6 +60,7 @@ from lock import FolderLock, Locked
 from periods import Period
 from provenance import environment
 from read_panel import panel_name
+import priority as prio
 
 # AMW code. This must come after `grid`, which puts AMW's core/ on the search path.
 import postprocess as amw
@@ -111,8 +120,10 @@ class Plan:
     Every period's layers have exactly these rows. Read once, used for every period.
     """
 
-    def __init__(self, run_dir: Path, tiles: pd.DataFrame, subregions: list[int]):
+    def __init__(self, run_dir: Path, tiles: pd.DataFrame, subregions: list[int],
+                 plist: prio.PriorityList | None = None):
         self.subregions = subregions
+        self.plist = plist
         self.chips_file = run_dir / "plan" / "chips.parquet"
         tiles = tiles[tiles["subregion"].isin(subregions)].assign(
             tile=lambda t: t["tile_key"].map(tile_number))
@@ -139,6 +150,16 @@ class Plan:
                              "(chips missing for a tile, or not sorted by chip_id)")
         tile_of_chip = np.searchsorted(self.tiles, self.ids // 1000)
         self.home = home.to_numpy().astype(np.int8)[tile_of_chip]   # subregion per chip
+        # ADDITION (two-stage scoring): each chip's priority, 1 or 2, from the run's frozen
+        # list. Without a list every tile had to be scored, so every chip counts as 1.
+        tile_priority = np.ones(len(self.tiles), dtype=np.int8)
+        if plist is not None:
+            try:
+                tile_priority[:] = [plist.priority(int(t)) for t in self.tiles]
+            except prio.PriorityError as err:
+                raise SystemExit(f"ASSEMBLE ERROR: {err}")
+        self.priority = tile_priority[tile_of_chip]
+        self.priority2_tiles = set(self.tiles[tile_priority == 2].tolist())
 
     def squares(self, ids: np.ndarray) -> np.ndarray:
         """The squares (minx, miny, maxx, maxy) of some chips, in the order of `ids`."""
@@ -157,11 +178,12 @@ class Plan:
 # ------------------------------------------------------------ is the period ready?
 
 def detect_inputs(run_dir: Path, frequency: str, period: Period,
-                  subregions: list[int], allow_failed: bool) -> dict[int, dict]:
+                  subregions: list[int], allow_failed: bool,
+                  plist: prio.PriorityList | None = None) -> dict[int, dict]:
     """Each subregion's detect folder and its record, once every one is finished.
 
-    Raises NotReady otherwise. Finished means: nobody is writing it, every tile was tried,
-    and (unless allow_failed) none failed.
+    Raises NotReady otherwise. Finished means: nobody is writing it, every tile was tried
+    (with a priority list: every priority-1 tile), and (unless allow_failed) none failed.
     """
     # ADDITION: AMW's concat assembles whatever subregion files it finds
     # (pipeline.py:328-357). We refuse a period with a subregion missing or half done,
@@ -176,7 +198,17 @@ def detect_inputs(run_dir: Path, frequency: str, period: Period,
         if not (folder / "_status.json").is_file():
             raise NotReady(f"subregion {n} is not scored yet")
         status = json.loads((folder / "_status.json").read_text())
-        if status["tiles_not_tried"]:
+        if status["tiles_not_tried"] and plist is not None and "priority" in status:
+            # ADDITION (two-stage scoring): only priority 1 has to be finished. detect.py
+            # counts each priority's tiles in _status.json, under the list it used.
+            if status["priority"]["list"] != plist.tag:
+                raise Broken(f"subregion {n} was scored with priority list "
+                             f"{status['priority']['list']}, but the run's list is {plist.tag}")
+            p1 = status["priority"]["1"]
+            if p1["saved"] + p1["failed"] < p1["planned"]:
+                raise NotReady(f"subregion {n}: {p1['saved']:,} of {p1['planned']:,} "
+                               f"priority-1 tiles saved")
+        elif status["tiles_not_tried"]:
             raise NotReady(f"subregion {n}: {status['tiles_saved']:,} of "
                            f"{status['tiles_planned']:,} tiles saved")
         if status["tiles_failed"] and not allow_failed:
@@ -212,6 +244,7 @@ def place_scores(found: dict[int, dict], plan: Plan) -> tuple[dict[str, np.ndarr
     quality = [c for c in QUALITY if c in names]   # runs before 23 Oct have only three
     cols = {"subregion": np.zeros(n, dtype=np.int8),
             "scored": np.zeros(n, dtype=bool),
+            "priority": plan.priority,
             "confidence": np.full(n, np.nan, dtype=np.float64),
             **{c: np.full(n, np.nan, dtype=np.float32) for c in VOTES + quality}}
     values = ["confidence", *VOTES, *quality]
@@ -259,13 +292,13 @@ def place_scores(found: dict[int, dict], plan: Plan) -> tuple[dict[str, np.ndarr
             raise Broken(f"subregion {sub}'s part files hold {rows:,} chips but its "
                          f"_status.json says {found[sub]['status']['chips_saved']:,}")
 
-    # A chip without a score must belong to a tile that failed every try; anything else
-    # means the part files and _status.json disagree. It keeps its row (P1), credited to
-    # its tile's subregion.
+    # A chip without a score must belong to a tile that failed every try, or to a
+    # priority-2 tile (two-stage scoring); anything else means the part files and
+    # _status.json disagree. It keeps its row (P1), credited to its tile's subregion.
     unscored = ~cols["scored"]
     failed = {tile_number(k) for f in found.values() for k in f["status"]["tiles_failed"]}
-    if set(np.unique(plan.ids[unscored] // 1000).tolist()) - failed:
-        raise Broken("some tiles have no scores but are not listed as failed")
+    if set(np.unique(plan.ids[unscored] // 1000).tolist()) - failed - plan.priority2_tiles:
+        raise Broken("some tiles have no scores but are neither listed as failed nor priority 2")
     cols["subregion"][unscored] = plan.home[unscored]
     return cols, border
 
@@ -294,7 +327,7 @@ def mark_lost_quality(cols: dict[str, np.ndarray]) -> dict:
 
 def scores_table(plan: Plan, cols: dict[str, np.ndarray]) -> pd.DataFrame:
     """The scores layer as a table, without copying the arrays."""
-    order = ["subregion", "scored", "confidence", *VOTES,
+    order = ["subregion", "scored", "priority", "confidence", *VOTES,
              *[c for c in QUALITY if c in cols]]
     return pd.DataFrame({"chip_id": plan.ids, **{c: cols[c] for c in order}}, copy=False)
 
@@ -318,7 +351,7 @@ def kth_neighbor_km_geodesic(lon: np.ndarray, lat: np.ndarray, k: int) -> np.nda
     return out
 
 
-def postprocess_layer(plan: Plan, scored: np.ndarray, conf: np.ndarray,
+def postprocess_layer(plan: Plan, scored: np.ndarray, conf: np.ndarray, priority: np.ndarray,
                       cfg: Config) -> tuple[pd.DataFrame, dict]:
     """AMW's detection flags for every chip, with the distances they rest on, and counts."""
     th = cfg.thresholds
@@ -326,9 +359,15 @@ def postprocess_layer(plan: Plan, scored: np.ndarray, conf: np.ndarray,
     out = {"chip_id": plan.ids}
     counts = {}
 
+    # ADDITION (two-stage scoring): a priority-2 chip without a score is taken as "no mine",
+    # so its flags are False, not missing. Its confidence stays empty, and `priority`
+    # (scores layer) tells it apart from a chip the model scored and did not detect.
+    assumed = ~scored & (priority == 2)
+
     def flag(values: np.ndarray) -> pd.arrays.BooleanArray:
-        """True/False for scored chips, missing (<NA>) for chips without a score (P1)."""
-        return pd.arrays.BooleanArray(values, ~scored)
+        """True/False for scored chips, False for unscored priority-2 chips, missing (<NA>)
+        for chips of failed tiles (P1)."""
+        return pd.arrays.BooleanArray(values & ~assumed, ~scored & ~assumed)
 
     # Same as AMW: a raw detection is a mean score strictly above 0.4
     # (inference_engine.py:803), and an Andes detection strictly above 0.2 on the Andes
@@ -381,6 +420,7 @@ def postprocess_layer(plan: Plan, scored: np.ndarray, conf: np.ndarray,
         out[f"kth_km_geo_{name}"] = kth_geo
         out[f"det_{name}"] = flag(detected)        # Same as AMW: nothing in the catalogue,
                                                    # nothing detected (postprocess.py:362)
+    counts["priority2_assumed_no_mine"] = int(assumed.sum())
     counts["raw"] = int(out["det_raw"].sum())
     counts["andes"] = int(out["det_andes"].sum())
     order = ["chip_id", "det_raw", "det_andes", "kth_km_loose", "kth_km_geo_loose", "det_loose",
@@ -409,7 +449,7 @@ def write_layer(folder: Path, table: pd.DataFrame, record: dict, lock: FolderLoc
 def assemble(cfg: Config, run_dir: Path, panel_dir: Path, frequency: str, period: Period,
              plan: Plan, others: list[int], allow_failed: bool) -> str:
     """Assemble one period's missing layers. Returns a line for the log."""
-    found = detect_inputs(run_dir, frequency, period, plan.subregions, allow_failed)
+    found = detect_inputs(run_dir, frequency, period, plan.subregions, allow_failed, plan.plist)
     inputs = inputs_summary(found)
     # One writer per period: its lock lives in the first layer's folder (lock.py).
     with FolderLock(layer_folder(panel_dir, frequency, "scores", period)) as lock:
@@ -438,6 +478,9 @@ def assemble_locked(cfg: Config, panel_dir: Path, frequency: str, period: Period
              "subregions": plan.subregions, "inputs": inputs,
              "model_members": next(iter(found.values()))["status"]["model_members"],
              "rows": len(plan.ids), "tiles_failed": failed_keys} | environment(cfg)
+    if plan.plist is not None:
+        about["priority_list"] = {"list": plan.plist.tag, "rings": plan.plist.rings,
+                                  "chips_priority_2": int((plan.priority == 2).sum())}
     if others:                                    # a panel of part of the region
         about["note"] = (f"Only subregions {plan.subregions}: neighbours in subregions "
                          f"{others} are missing, so the isolation flags of chips near "
@@ -451,23 +494,30 @@ def assemble_locked(cfg: Config, panel_dir: Path, frequency: str, period: Period
         table = scores_table(plan, cols)
         record = about | {"layer": "scores", "columns": list(table.columns),
                           "scored": int(cols["scored"].sum()),
+                          "priority2_not_scored": int((~cols["scored"] & (cols["priority"] == 2)).sum()),
                           "border": {"tiles": plan.border_tiles, **border},
                           "masked_pixels": lost,
                           "mean_n_clear": float(np.nanmean(cols["n_clear"])),
                           "share_n_clear_below_1": float((cols["n_clear"] < 1).mean())}
         write_layer(scores_path.parent, table, record, lock)
         del cols, table                           # free the big arrays before layer 2
-        line.append(f"{record['scored']:,} of {len(plan.ids):,} chips scored, "
+        line.append(f"{record['scored']:,} of {len(plan.ids):,} chips scored"
+                    + (f" ({record['priority2_not_scored']:,} priority-2 chips not yet)"
+                       if record["priority2_not_scored"] else "") + ", "
                     f"{border['chips_scored_twice']:,} border chips "
                     f"({border['copies_differ']:,} copies differ)")
 
     if "postprocess" in todo:
         # Layer 2 is computed from layer 1 as written, never from anything else.
-        s = pq.read_table(scores_path, columns=["chip_id", "scored", "confidence"])
+        has_priority = "priority" in pq.read_schema(scores_path).names   # not in layers before Dec 2026
+        s = pq.read_table(scores_path, columns=["chip_id", "scored", "confidence"]
+                          + (["priority"] if has_priority else []))
         if not np.array_equal(s.column("chip_id").to_numpy(), plan.ids):
             raise Broken("the scores layer's rows don't match the plan")
         flags, counts = postprocess_layer(plan, s.column("scored").to_numpy(),
-                                          s.column("confidence").to_numpy(), cfg)
+                                          s.column("confidence").to_numpy(),
+                                          s.column("priority").to_numpy() if has_priority
+                                          else np.ones(len(plan.ids), dtype=np.int8), cfg)
         th = cfg.thresholds
         record = about | {"layer": "postprocess", "columns": list(flags.columns),
                           "thresholds": {"raw": th.raw, "andes": th.andes,
@@ -518,7 +568,13 @@ if __name__ == "__main__":
     panel_dir = run_dir / panel_name(chosen if others else None)
     print(f"reading the plan: subregions {chosen} -> {panel_dir.name}/{args.frequency}/",
           flush=True)
-    plan = Plan(run_dir, tiles, chosen)
+    try:
+        plist = prio.load(run_dir)                       # None: the run has no priority list
+    except prio.PriorityError as err:
+        raise SystemExit(f"ASSEMBLE ERROR: {err}")
+    if plist is not None:
+        print(prio.describe(plist), flush=True)
+    plan = Plan(run_dir, tiles, chosen, plist)
 
     waiting: dict[str, list[str]] = {}            # reason -> the periods it holds back
     broken = []

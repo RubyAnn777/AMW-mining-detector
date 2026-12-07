@@ -3,8 +3,8 @@
 Priority 1 = every tile in which AMW has ever detected mining (any chip in any of AMW's
 raw detection files), plus the rings of tiles around them. Priority 2 = every other tile.
 Both are scored into the same task folders as a normal run, so a task that has had both
-passes holds exactly what a single full pass would hold, and assembly, the checks and the
-notebooks need no change.
+passes holds exactly what a single full pass would hold. Assembly accepts a period once
+priority 1 is done and writes the unscored priority-2 chips as "no mine" (assemble_period.py).
 
     <run>/priority/tiles.csv     one row per tile of the run: tile_key, tile, ring, priority
     <run>/priority/record.json   how the list was made: rings, AMW files and their

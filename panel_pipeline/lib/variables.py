@@ -58,9 +58,17 @@ _ROWS = [
      "never"),
     # ---- the model's score -----------------------------------------------------------
     ("scored", "scores", "true / false",
-     "The chip has a score in this period. False only where its tile failed every download "
-     "try; the row is kept so 'no data' never reads as 'no mine'.",
+     "The chip has a score in this period: the model ran on it. False where its tile failed "
+     "every download try (only with --allow-failed), or where it is a priority-2 chip not "
+     "scored yet (see priority). The row is kept either way.",
      "never"),
+    ("priority", "scores", "1 or 2",
+     "The chip's tile in the run's priority list: 1 = a tile where AMW ever detected mining, "
+     "or within the rings around those; 2 = every other tile. A period is assembled once "
+     "priority 1 is scored. A priority-2 chip not scored yet has scored = false, empty scores, "
+     "and its det_* flags false: our working assumption is no mine there. 1 for every chip of "
+     "a run without a priority list.",
+     "panels assembled before Dec 2026"),
     ("confidence", "scores", "0 to 1",
      "The model's mining score: the mean of the six votes, exactly AMW's number "
      "(detect.score_tile). Made from one picture per period: the median of the period's "
@@ -118,18 +126,18 @@ _ROWS = [
     # ---- AMW's detection rules (postprocess layer) ------------------------------------
     ("det_raw", "postprocess", "true / false",
      "AMW's raw detection: confidence > 0.4.",
-     "chip not scored"),
+     "chip of a failed tile (a priority-2 chip not scored yet is false)"),
     ("det_andes", "postprocess", "true / false",
      "AMW's Andes detection: chip in the Andes area and confidence > 0.2.",
-     "chip not scored"),
+     "chip of a failed tile (a priority-2 chip not scored yet is false)"),
     ("det_loose", "postprocess", "true / false",
      "AMW's loose rule: confidence >= 0.43, and if the chip is isolated (its 5th nearest "
      "other chip with >= 0.43 is more than 3 km away) confidence >= 0.75.",
-     "chip not scored"),
+     "chip of a failed tile (a priority-2 chip not scored yet is false)"),
     ("det_stringent", "postprocess", "true / false",
      "AMW's stringent rule: as loose with 0.55 and, if isolated, 0.8. "
      "Stringent detections are a subset of loose, loose of raw.",
-     "chip not scored"),
+     "chip of a failed tile (a priority-2 chip not scored yet is false)"),
     ("kth_km_loose", "postprocess", "km",
      "For chips with confidence >= 0.43: distance to the 5th nearest other such chip, measured "
      "AMW's way (one flat UTM map). The isolation test of det_loose uses this.",
@@ -186,7 +194,8 @@ _DERIVED = [
      "Share of scored chips with n_clear under 1: on average less than one clear image per pixel.",
      "no chip scored"),
     ("detections per 1,000 chips", "derived", "count",
-     "Chips detected by the chosen rule per 1,000 scored chips: a rate, so areas and periods with "
+     "Chips detected by the chosen rule per 1,000 chips (scored chips plus priority-2 chips not "
+     "scored yet, taken as no mine): a rate, so areas and periods with "
      "different numbers of chips can be compared.",
      "no chip scored"),
     ("AUC", "derived", "0.5 to 1",
