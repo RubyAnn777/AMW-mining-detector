@@ -18,6 +18,7 @@
 #SBATCH --nodes=1
 #SBATCH --time=02:00:00
 #SBATCH --output=/dev/null
+#SBATCH --mem=0                       # all of the node's memory: several notebooks each load the panel
 
 SHARED="${AMW_SHARED:-/work/goldmine/grambauer}"           # Ruby's folder on /work
 VIEW_REPO="${VIEW_REPO:-/home/goldmine/grambauer/AMW-mining-detector}"   # Ruby's repository, readable by the group
@@ -33,7 +34,10 @@ exec > "${LOG}" 2>&1
 source "${VENV}/bin/activate" || { echo "VIEW ERROR: no environment at ${VENV}"; exit 2; }
 export TF_CPP_MIN_LOG_LEVEL=2 OMP_NUM_THREADS=8
 
-PORT=$(( 20000 + $(id -u) % 20000 ))                       # the same port for you every time
+PORT=$(( 20000 + $(id -u) % 20000 ))                       # the same port for you every time,
+while ! python -c "import socket,sys; socket.socket().bind(('', int(sys.argv[1])))" "${PORT}" 2>/dev/null; do
+    PORT=$(( PORT + 1 ))                                   # ... unless something on this node holds it
+done
 TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(16))")
 NODE=$(hostname -s)
 # Coauthors get the notebooks about the results; the repository's owner (Ruby) also gets
