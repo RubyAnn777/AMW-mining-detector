@@ -177,3 +177,9 @@ constraint-dependencies = [
 # that is a few MB, more than marimo shows by default (notebooks/README.md).
 [tool.marimo.runtime]
 output_max_bytes = 30_000_000
+
+# Each notebook served by `marimo run` gets its own Python process (cluster/view.sbatch serves
+# several at once). Without it they all share the server's one process: a notebook that runs out
+# of memory takes the others down with it, and a slow cell in one freezes the rest.
+[tool.marimo.experimental]
+isolate_apps = true
