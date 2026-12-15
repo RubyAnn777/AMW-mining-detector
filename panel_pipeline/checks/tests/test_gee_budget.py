@@ -53,6 +53,17 @@ class TestBudget(unittest.TestCase):
         lines = e["lines"]
         self.assertAlmostEqual(lines["with_spike_h"].sum(), lines["eecu_h"].sum() * 1.1)
         self.assertIn("TOTAL", gb.report(e))
+        # the accounts: lines add up to their subtotals, subtotals to the totals
+        acc = gb.accounts(e).set_index("line")["eecu_h"]
+        for f in gb.FREQUENCIES:
+            self.assertAlmostEqual(acc[f"Subtotal {f}"], acc[f"{f.capitalize()}, priority 1"] + acc[f"{f.capitalize()}, priority 2"])
+        p = [acc[k] for k in acc.index if k.startswith("Total priority")]
+        self.assertAlmostEqual(acc["TOTAL SCORING (A)"], sum(p))
+        self.assertAlmostEqual(acc["TOTAL SCORING (A)"], sum(acc[f"Subtotal {f}"] for f in gb.FREQUENCIES))
+        self.assertAlmostEqual(acc["GRAND TOTAL (A + B)"], lines["eecu_h"].sum())
+        self.assertAlmostEqual(acc["GRAND TOTAL (A + B)"], acc["TOTAL SCORING (A)"] + acc["TOTAL SAM2 (B)"])
+        text = gb.summary(e)
+        self.assertLess(text.index("ASSUMPTIONS"), text.index("GRAND TOTAL"))
 
     def test_sam2_counts_detected_tiles_and_fills_the_rest(self):
         a = self.root / "analysis"
