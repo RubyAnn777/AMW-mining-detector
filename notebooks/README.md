@@ -24,6 +24,7 @@ and periods it covers. Subregions, detection rule and frequency are chosen at th
 notebooks/
   1_clouds.py ... 4_frequencies.py    the analysis notebooks
   panel_overview.py, amw_comparison.py, amw_history.py
+  earth_engine_budget.py              EECU still needed (scoring + SAM2); Ruby only, from checks/gee_budget.py
   build_tables.py                     builds <run>/analysis/ for notebooks 1 to 4
   analysis.yaml                       settings: which years count as known mines
   archive/                            retired notebooks (explore_runs, run_performance), kept to look back
