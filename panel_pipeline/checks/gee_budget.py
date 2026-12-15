@@ -3,8 +3,10 @@
     python panel_pipeline/checks/gee_budget.py --run $RUN                      the estimate
     python panel_pipeline/checks/gee_budget.py --run $RUN --reading 201545082  add a reading first
     python panel_pipeline/checks/gee_budget.py --run $RUN --spike 0.10         another safety margin
+    python panel_pipeline/checks/gee_budget.py --run $RUN --summary            only the summary (assumptions + accounts)
+    python panel_pipeline/checks/gee_budget.py --run $RUN --csv budget.csv     also the accounts as a CSV
 
-The notebook notebooks/gee_budget.py shows the same numbers with sliders.
+The notebook notebooks/earth_engine_budget.py shows the same numbers with sliders.
 
 How it works, in five steps (each printed with where its numbers come from):
 
@@ -310,7 +312,7 @@ def estimate(run: Path, s: Settings) -> dict:
              "at_5": lines["eecu_h"].sum() * 1.05 / quota_h, "at_10": lines["eecu_h"].sum() * 1.10 / quota_h,
              "used_this_month_s": float(r["eecu_s"].iloc[-1]) if len(r) else float("nan"),
              "reading_utc": r["utc"].iloc[-1] if len(r) else pd.NaT}
-    return {"readings": r, "windows": w, "cost": cost, "left": left, "sam2_periods": per, "sam2": sam,
+    return {"run": run, "readings": r, "windows": w, "cost": cost, "left": left, "sam2_periods": per, "sam2": sam,
             "lines": lines, "total": total, "settings": s}
 
 
@@ -329,6 +331,127 @@ def warnings(e: dict) -> list[str]:
     return out + ([""] if out else [])
 
 
+# ------------------------------------------------------------------------ the summary
+
+def assumptions(e: dict) -> pd.DataFrame:
+    """Every number the summary rests on, with where it comes from."""
+    s, c, t = e["settings"], e["cost"], e["total"]
+    r = e["readings"]
+    rows = [
+        ("run", str(e.get("run", "")), ""),
+        ("made", f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC", "when this summary was printed"),
+        ("newest reading", f"{t['reading_utc']:%Y-%m-%d %H:%M} UTC" if len(r) else "none",
+         f"{len(r)} readings in all (step 1)"),
+        ("used this month", f"{t['used_this_month_s']:,.0f} EECU-s = {t['used_this_month_s'] / s.quota_eecu_s:.1%}"
+         if len(r) else "unknown", "Cloud console at the newest reading"),
+        ("monthly quota", f"{s.quota_eecu_s:,.0f} EECU-s = {s.quota_eecu_s / 3600:,.0f} EECU-h", "project quota"),
+        ("cost tile-month", f"{c['monthly']:.1f} EECU-s", c["source"]["monthly"]),
+        ("cost tile-quarter", f"{c['quarterly']:.1f} EECU-s", c["source"]["quarterly"]),
+        ("cost tile-year", f"{c['yearly']:.1f} EECU-s", c["source"]["yearly"]),
+        ("priority 2 cost", f"priority 1 x {s.priority2_factor}", "not measured yet: no priority-2 tile scored since the restart"),
+        ("spike", f"{s.spike:.1%}", "extra for Earth Engine trouble (failed requests charged, then repeated); range 5-10%"),
+        ("yearly composites", f"{s.years[0]}-{s.years[-1]} ({len(s.years)} years), priorities "
+         f"{', '.join(map(str, s.yearly_priorities))}", "not in the run's plan yet: every tile x every year"),
+        ("SAM2", ("on" if s.sam2 else "left out") + f", detected = {s.sam2_rule}",
+         "one more download per tile with a detection, per period"),
+        ("SAM2 cost", f"scoring x {s.sam2_factor}", "13 bands, no quality bands"),
+        ("SAM2 share in priority 1", f"{s.sam2_share_in_priority_1:.0%}", "scales periods scored for priority 1 only"),
+        ("tiles", "border tiles count twice", "scored once per subregion, so charged twice"),
+    ]
+    return pd.DataFrame(rows, columns=["item", "value", "source"])
+
+
+def accounts(e: dict) -> pd.DataFrame:
+    """The total as accounts: every line, subtotal and total, all on what is left to do.
+
+    Columns: section, line, kind (line / subtotal / total), tiles, eecu_s_per_tile,
+    eecu_h, spike_h, total_h (= eecu_h + spike_h), months (total_h / quota).
+    """
+    s = e["settings"]
+    quota_h = s.quota_eecu_s / 3600
+    L = e["lines"]
+    out = []
+
+    def add(section, line, kind, tiles, eecu_h, per_tile=float("nan")):
+        out.append({"section": section, "line": line, "kind": kind, "tiles": tiles, "eecu_s_per_tile": per_tile,
+                    "eecu_h": eecu_h, "spike_h": eecu_h * s.spike, "total_h": eecu_h * (1 + s.spike),
+                    "months": eecu_h * (1 + s.spike) / quota_h})
+
+    def one(what):
+        x = L[L["what"].str.startswith(what)]
+        return float(x["tiles"].sum()), float(x["eecu_h"].sum()), (float(x["eecu_s_per_tile"].iloc[0]) if len(x) else 0.0)
+
+    score = {}
+    for f in FREQUENCIES:
+        sec = f"A. Scoring still to do: {f}"
+        for p in (1, 2):
+            tiles, h, c = one(f"score {f}, priority {p}")
+            score[f, p] = (tiles, h)
+            add(sec, f"{f.capitalize()}, priority {p}", "line", tiles, h, c)
+        add(sec, f"Subtotal {f}", "subtotal", score[f, 1][0] + score[f, 2][0], score[f, 1][1] + score[f, 2][1])
+    sec = "A. Scoring still to do: by priority"
+    for p in (1, 2):
+        add(sec, f"Total priority {p} (monthly + quarterly + yearly)", "subtotal",
+            sum(score[f, p][0] for f in FREQUENCIES), sum(score[f, p][1] for f in FREQUENCIES))
+    a_tiles, a_h = sum(v[0] for v in score.values()), sum(v[1] for v in score.values())
+    add(sec, "TOTAL SCORING (A)", "total", a_tiles, a_h)
+
+    sec = "B. SAM2 downloads (tiles with a detection)"
+    b_tiles = b_h = 0.0
+    for f in FREQUENCIES:
+        tiles, h, c = one(f"SAM2 {f}")
+        b_tiles, b_h = b_tiles + tiles, b_h + h
+        add(sec, f"SAM2 {f}", "line", tiles, h, c)
+    add(sec, "TOTAL SAM2 (B)", "total", b_tiles, b_h)
+
+    sec = "C. Grand total"
+    add(sec, "Scoring (A)", "line", a_tiles, a_h)
+    add(sec, "SAM2 (B)", "line", b_tiles, b_h)
+    add(sec, "GRAND TOTAL (A + B)", "total", a_tiles + b_tiles, a_h + b_h)
+    return pd.DataFrame(out)
+
+
+def summary(e: dict) -> str:
+    """Assumptions first, then the accounts with their subtotals, then the grand total at 5 / 10%."""
+    s, t = e["settings"], e["total"]
+    quota_h = s.quota_eecu_s / 3600
+    a = assumptions(e)
+    w = max(len(x) for x in a["item"])
+    out = ["=" * 100, "EARTH ENGINE BUDGET: what the rest of the run still costs (everything here is still to do)",
+           "=" * 100, "", "ASSUMPTIONS AND SETTINGS"]
+    out += [f"  {x.item:<{w}}  {x.value}" + (f"   [{x.source}]" if x.source else "") for x in a.itertuples()]
+    acc = accounts(e)
+    head = (f"  {'':<52}{'tiles':>13}{'EECU-s/tile':>12}{'EECU-h':>11}{f'spike {s.spike:.1%}':>12}"
+            f"{'total EECU-h':>14}{'months':>8}")
+    for sec, rows in acc.groupby("section", sort=False):
+        out += ["", sec.upper(), head, "  " + "-" * 120]
+        prev = None
+        for x in rows.itertuples():
+            if x.kind != "line" and prev is not None and (prev == "line" or x.kind == "total"):
+                out.append("  " + " " * 52 + "-" * 68)
+            prev = x.kind
+            name = ("  " if x.kind == "line" else "") + x.line
+            per = f"{x.eecu_s_per_tile:12.1f}" if x.eecu_s_per_tile == x.eecu_s_per_tile else " " * 12
+            out.append(f"  {name:<52}{x.tiles:>13,.0f}{per}{x.eecu_h:>11,.0f}{x.spike_h:>12,.0f}"
+                       f"{x.total_h:>14,.0f}{x.months:>8.2f}")
+            if x.kind == "total":
+                out.append("  " + " " * 52 + "=" * 68)
+    g = acc.iloc[-1]["eecu_h"]
+    p1 = acc[acc["line"].str.startswith("Total priority 1")]["eecu_h"].iloc[0]
+    sam = acc[acc["line"] == "TOTAL SAM2 (B)"]["eecu_h"].iloc[0]
+    left_now = (s.quota_eecu_s - t["used_this_month_s"]) / 3600 if len(e["readings"]) else float("nan")
+    out += ["", "D. SENSITIVITY (grand total, months of quota)",
+            f"  spike  0%: {g:>10,.0f} EECU-h = {g / quota_h:5.2f} months",
+            f"  spike  5%: {g * 1.05:>10,.0f} EECU-h = {g * 1.05 / quota_h:5.2f} months",
+            f"  spike {s.spike:.1%}: {g * (1 + s.spike):>8,.0f} EECU-h = {g * (1 + s.spike) / quota_h:5.2f} months   <- used above",
+            f"  spike 10%: {g * 1.10:>10,.0f} EECU-h = {g * 1.10 / quota_h:5.2f} months",
+            f"  priority 1 + SAM2 only (spike {s.spike:.1%}): {(p1 + sam) * (1 + s.spike):,.0f} EECU-h = "
+            f"{(p1 + sam) * (1 + s.spike) / quota_h:.2f} months",
+            f"  left in this month's quota at the newest reading: {left_now:,.0f} EECU-h", "",
+            *warnings(e)]
+    return "\n".join(out).rstrip() + "\n"
+
+
 def report(e: dict) -> str:
     """The estimate as text, step by step."""
     s, c, t = e["settings"], e["cost"], e["total"]
@@ -341,6 +464,7 @@ def report(e: dict) -> str:
     w["from"], w["to"] = w["from"].dt.strftime("%d %b %H:%M"), w["to"].dt.strftime("%d %b %H:%M")
     quota_h = s.quota_eecu_s / 3600
     out = [
+        summary(e), "=" * 100, "DETAILS: where every number comes from", "=" * 100, "",
         "STEP 1  readings (console EECU-s this month, tiles saved at that moment)",
         fmt(r), "",
         "STEP 2  windows between readings, and the cost per tile each implies",
@@ -355,7 +479,6 @@ def report(e: dict) -> str:
         f"STEP 4  SAM2 downloads: tiles with a detection ({s.sam2_rule}), every period; priority-1-only periods "
         f"/ {s.sam2_share_in_priority_1}; cost = scoring x {s.sam2_factor}" + ("" if s.sam2 else "   (left out)"),
         fmt(e["sam2"]), "",
-        *warnings(e),
         f"STEP 5  EECU-hours (spike {s.spike:.1%} on top; quota {quota_h:,.0f} EECU-hours a month)",
         fmt(e["lines"]), "",
         f"TOTAL   {t['eecu_h']:,.0f} EECU-hours, {t['with_spike_h']:,.0f} with the spike = "
@@ -378,6 +501,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--cost-quarter", type=float)
     ap.add_argument("--cost-year", type=float)
     ap.add_argument("--priority2-factor", type=float, default=1.0)
+    ap.add_argument("--summary", action="store_true", help="only the assumptions and the accounts, not the steps")
+    ap.add_argument("--csv", type=Path, help="also write the accounts (every line and subtotal) to this CSV")
     a = ap.parse_args(argv)
     run = a.run.expanduser().resolve()
     if a.reading is not None:
@@ -386,7 +511,11 @@ def main(argv: list[str] | None = None) -> None:
     y0, y1 = (int(v) for v in a.years.split("-"))
     s = Settings(spike=a.spike, years=list(range(y0, y1 + 1)), sam2=not a.no_sam2, cost_month=a.cost_month,
                  cost_quarter=a.cost_quarter, cost_year=a.cost_year, priority2_factor=a.priority2_factor)
-    print(report(estimate(run, s)))
+    e = estimate(run, s)
+    print(summary(e) if a.summary else report(e))
+    if a.csv:
+        accounts(e).to_csv(a.csv, index=False)
+        print(f"accounts written to {a.csv}")
 
 
 if __name__ == "__main__":

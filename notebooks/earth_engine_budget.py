@@ -111,6 +111,22 @@ def _(est, gb, mo):
 
 
 @app.cell(hide_code=True)
+def _(est, gb, mo):
+    _acc = gb.accounts(est).rename(columns={
+        "line": "line", "kind": "kind", "tiles": "tiles", "eecu_s_per_tile": "EECU-s per tile",
+        "eecu_h": "EECU-hours", "spike_h": "spike", "total_h": "total EECU-hours", "months": "months of quota"})
+    mo.vstack([
+        mo.md("## Accounts\n\nEverything still to do: scoring per frequency and priority with subtotals, "
+              "SAM2 separately, then the grand total. The same table as `gee_budget.py --summary` "
+              "(`--csv` writes it to a file)."),
+        mo.accordion({"Assumptions and settings": mo.ui.table(gb.assumptions(est), selection=None,
+                                                              show_column_summaries=False)}),
+        mo.ui.table(_acc.round(2), selection=None, show_column_summaries=False, page_size=30),
+    ])
+    return
+
+
+@app.cell(hide_code=True)
 def _(alt, est, mo):
     _d = est["lines"].copy()
     _d["kind"] = _d["what"].str.split().str[0].map({"score": "scoring", "SAM2": "SAM2"})
