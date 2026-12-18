@@ -1,18 +1,8 @@
 <!-- PROVENANCE: FORK-MODIFIED — upstream file modified in this fork; upstream original: earthrise-media/mining-detector -->
-# AMW Mining Detector: research fork
 
-This is a fork of [earthrise-media/mining-detector](https://github.com/earthrise-media/mining-detector)
-(Amazon Mining Watch, "AMW"). We use AMW's model to score every small square of the
-Amazon ("chip") for gold mining, **month by month and quarter by quarter from 2018**, and
-save the scores as a **panel**: one row per chip and period, with quality columns next to
-each score. Nothing is published to a website.
+# Amazon gold-mining panel: monthly and quarterly detections since 2018
 
-This page is the short, step-by-step guide to running it. Every option and every
-output column is explained in the full reference,
-[`panel_pipeline/README.md`](panel_pipeline/README.md).
-For copy-paste commands on the Goethe cluster (log in, start and stop scoring, check
-progress, copy files home), see the cluster cheat sheet, [`README_cluster.md`](README_cluster.md).
-
+Independent academic research project, not part of Amazon Mining Watch (AMW) and not an official AMW product. It builds on AMW's open-source detection model and code (earthrise-media/mining-detector, MIT License, Earth Genome).
 Contents
 
 1. [The flow in one picture](#1-the-flow-in-one-picture)
